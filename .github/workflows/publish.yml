@@ -1,0 +1,51 @@
+name: Publish GeoLite2 databases
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "*.mmdb"
+      - ".github/workflows/publish.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-geolite2
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: geolite2
+      FILES: GeoLite2-Country.mmdb GeoLite2-City.mmdb GeoLite2-ASN.mmdb
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate databases and create checksums
+        run: |
+          for f in $FILES; do
+            type="${f%.mmdb}"
+            # Every MMDB ends with a metadata section naming its database type.
+            if ! tail -c 131072 "$f" | LC_ALL=C tr -cd '[:print:]' | grep "MaxMind\.com.*database_type.$type" >/dev/null; then
+              echo "::error file=$f::Not a valid $type database"
+              exit 1
+            fi
+          done
+          sha256sum $FILES | tee SHA256SUMS
+
+      - name: Publish to the release
+        run: |
+          cat > notes.md <<NOTES
+          Updated $(date -u +%F) from commit $GITHUB_SHA.
+
+          This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com.
+          NOTES
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "GeoLite2 databases" --notes-file notes.md
+          fi
+          # Replace the files in place so the download URLs never change.
+          gh release upload "$TAG" $FILES SHA256SUMS --clobber
+          gh release edit "$TAG" --notes-file notes.md
